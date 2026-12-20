@@ -1,11 +1,12 @@
-import { buildLyricSearchVariants } from "@/utils/lyricSearchQuery";
+import { buildLyricSearchRounds, parseLyricMeta } from "@/utils/lyricSearchQuery";
+import { scoreLyricCandidate } from "@/utils/lyricMatch";
+import { sortLyricPlugins } from "@/utils/lyricPluginOrder";
 import { IAppConfig } from "@/types/core/config";
 import { ITrackPlayer } from "@/types/core/trackPlayer";
 import { IInjectable } from "@/types/infra";
 import LyricParser, { IParsedLrcItem } from "@/utils/lrcParser";
 import { getMediaExtraProperty, patchMediaExtra } from "@/utils/mediaExtra";
 import { isSameMediaItem } from "@/utils/mediaUtils";
-import minDistance from "@/utils/minDistance";
 import { atom, getDefaultStore, useAtomValue } from "jotai";
 import { Plugin } from "./pluginManager";
 
@@ -335,75 +336,143 @@ class LyricManager implements IInjectable {
 
     /**
      * 检索最接近的歌词
+     * 基于歌曲 meta (歌名 + 歌手) 分词生成多轮搜索词, 逐一在歌词插件中尝试:
+     *  - 歌手/歌名/时长全部一致优先
+     *  - 其次歌名一致且时长接近 (歌手不同也可接受)
+     *  - 未命中时继续使用分词变体尝试
      * @param musicItem 
      * @returns 
      */
     private async searchSimilarLyric(musicItem: IMusic.IMusicItem) {
-        const { queries, targetTitle } = buildLyricSearchVariants(
-            musicItem.alias || musicItem.title,
-        );
-        const plugins = this.pluginManager.getSearchablePlugins("lyric");
+        const rounds = buildLyricSearchRounds({
+            title: musicItem.title,
+            artist: musicItem.artist,
+            alias: musicItem.alias,
+        });
+        const plugins = sortLyricPlugins(
+            this.pluginManager.getSearchablePlugins("lyric"),
+        ).filter(plugin => plugin.name !== musicItem.platform);
 
-        let distance = Infinity;
-        let minDistanceMusicItem;
-        let targetPlugin: Plugin | null = null;
+        if (!plugins.length || !rounds.length) {
+            return null;
+        }
 
-        for (const keyword of queries) {
-            for (let plugin of plugins) {
-                // 如果插件不是当前音乐的插件，或者当前音乐不是正在播放的音乐，则跳过
-                if (
-                    !this.trackPlayer.isCurrentMusic(musicItem)
-                ) {
-                    return null;
+        interface IScoredCandidate {
+            item: ILyric.ILyricItem;
+            plugin: Plugin;
+            score: number;
+            order: number;
+        }
+
+        const parsedMeta = parseLyricMeta({
+            title: musicItem.title,
+            artist: musicItem.artist,
+            alias: musicItem.alias,
+        });
+        const target = {
+            title: parsedMeta.primaryTitle,
+            artist: musicItem.artist,
+            alias: musicItem.alias,
+            duration: musicItem.duration,
+            titleCandidates: parsedMeta.titleCandidates,
+            artistCandidates: parsedMeta.artistCandidates,
+        };
+
+        const candidates: IScoredCandidate[] = [];
+        const seenKeys = new Set<string>();
+        /** 单次自动搜索的最大请求数, 避免无结果时请求过多 */
+        const MAX_SEARCH_COUNT = 48;
+        /** 每次搜索结果中最多检查的条数 */
+        const MAX_RESULTS_PER_SEARCH = 30;
+        let searchCount = 0;
+        let order = 0;
+        let foundReliable = false;
+
+        for (const plugin of plugins) {
+            if (foundReliable) {
+                break;
+            }
+            for (const round of rounds) {
+                if (foundReliable) {
+                    break;
                 }
-
-                if (plugin.name === musicItem.platform) {
-                    // 如果插件是当前音乐的插件，则跳过
-                    continue;
-                }
-
-                const results = await plugin.methods
-                    .search(keyword, 1, "lyric")
-                    .catch(() => null);
-
-                // 取前两个
-                const firstTwo = results?.data?.slice(0, 2) || [];
-
-                for (let item of firstTwo) {
-                    if (
-                        item.title === targetTitle &&
-                        item.artist === musicItem.artist
-                    ) {
-                        distance = 0;
-                        minDistanceMusicItem = item;
-                        targetPlugin = plugin;
+                for (const keyword of round) {
+                    if (foundReliable || searchCount >= MAX_SEARCH_COUNT) {
                         break;
-                    } else {
-                        const dist =
-                            minDistance(item.title, targetTitle) +
-                            minDistance(item.artist, musicItem.artist);
-                        if (dist < distance) {
-                            distance = dist;
-                            minDistanceMusicItem = item;
-                            targetPlugin = plugin;
+                    }
+                    // 如果当前音乐已经切换, 直接返回
+                    if (!this.trackPlayer.isCurrentMusic(musicItem)) {
+                        return null;
+                    }
+                    searchCount += 1;
+                    const results = await plugin.methods
+                        .search(keyword, 1, "lyric")
+                        .catch(() => null);
+                    const data = results?.data;
+                    if (!Array.isArray(data) || !data.length) {
+                        continue;
+                    }
+
+                    for (const item of data.slice(0, MAX_RESULTS_PER_SEARCH)) {
+                        const key = [
+                            plugin.hash || plugin.name,
+                            item.id ?? "",
+                            item.title ?? "",
+                            item.artist ?? "",
+                        ].join("|");
+                        if (seenKeys.has(key)) {
+                            continue;
+                        }
+                        seenKeys.add(key);
+                        const match = scoreLyricCandidate(item, target);
+                        if (!match) {
+                            continue;
+                        }
+                        candidates.push({
+                            item,
+                            plugin,
+                            score: match.score,
+                            order: order++,
+                        });
+                        // 歌名+歌手匹配且时长不冲突, 或歌名一致且时长接近
+                        if (
+                            match.titleExact &&
+                            !match.durationFar &&
+                            (match.artistMatch || match.durationClose)
+                        ) {
+                            foundReliable = true;
                         }
                     }
                 }
-
-                if (distance === 0) {
-                    break;
-                }
-            }
-
-            if (distance === 0) {
-                break;
             }
         }
 
-        if (minDistanceMusicItem && targetPlugin) {
-            return await targetPlugin.methods
-                .getLyric(minDistanceMusicItem)
+        if (!candidates.length) {
+            return null;
+        }
+
+        // 得分高者优先; 同分时优先先搜索到的 (插件/搜索词顺序)
+        candidates.sort((a, b) => {
+            if (b.score !== a.score) {
+                return b.score - a.score;
+            }
+            return a.order - b.order;
+        });
+
+        // 依次尝试获取歌词, 跳过空歌词
+        for (const candidate of candidates.slice(0, 5)) {
+            if (!this.trackPlayer.isCurrentMusic(musicItem)) {
+                return null;
+            }
+            const lrcSource = await candidate.plugin.methods
+                .getLyric(candidate.item)
                 .catch(() => null);
+            if (
+                lrcSource &&
+                (lrcSource.rawLrc?.trim() || lrcSource.translation?.trim())
+            ) {
+                return lrcSource;
+            }
         }
 
         return null;

@@ -28,6 +28,7 @@ import { safeParse } from "@/utils/jsonUtil";
 import { IInjectable } from "@/types/infra";
 import { IAppConfig } from "@/types/core/config";
 import delay from "@/utils/delay";
+import { sortLyricPlugins } from "@/utils/lyricPluginOrder";
 
 const pluginsAtom = atom<Plugin[]>([]);
 const pluginCacheStore = getOrCreateMMKV("plugin.cache");
@@ -37,8 +38,53 @@ const ee = new EventEmitter<{
     "enabled-updated": (pluginName: string, enabled: boolean) => void;
 }>();
 
+/** 安全比较插件版本号, 无法比较时返回 null */
+function comparePluginVersion(a?: string, b?: string): number | null {
+    const va = (a ?? "").trim();
+    const vb = (b ?? "").trim();
+    if (!va || !vb) {
+        return null;
+    }
+    try {
+        if (compare(va, vb, ">")) {
+            return 1;
+        }
+        if (compare(va, vb, "<")) {
+            return -1;
+        }
+        return 0;
+    } catch {
+        return null;
+    }
+}
+
+/** 同名插件去重时判断新加载的插件是否应替换已有插件 */
+function isPluginNewer(
+    incoming: Plugin,
+    existing: Plugin,
+    incomingMtime: number,
+    existingMtime: number,
+) {
+    const cmp = comparePluginVersion(
+        existing.instance.version,
+        incoming.instance.version,
+    );
+    if (cmp !== null) {
+        return cmp < 0;
+    }
+    return incomingMtime > existingMtime;
+}
+
 class PluginManager implements IPluginManager, IInjectable {
     private appConfigService!: IAppConfig;
+    /** 插件安装/卸载的串行队列, 避免并发读写插件列表导致重复或丢失 */
+    private installQueue: Promise<unknown> = Promise.resolve();
+
+    private runInstallTask<T>(task: () => Promise<T>): Promise<T> {
+        const result = this.installQueue.then(task, task);
+        this.installQueue = result.then(emptyFunction, emptyFunction);
+        return result;
+    }
 
     injectDependencies(config: IAppConfig): void {
         this.appConfigService = config;
@@ -98,6 +144,8 @@ class PluginManager implements IPluginManager, IInjectable {
             // 加载插件
             const pluginsFileItems = await readDir(pathConst.pluginPath);
             const allPlugins: Array<Plugin> = [];
+            /** 记录插件文件的修改时间, 版本号相同时用于判断保留哪个 */
+            const pluginMtimes = new Map<Plugin, number>();
 
 
             for (let i = 0; i < pluginsFileItems.length; ++i) {
@@ -142,7 +190,30 @@ class PluginManager implements IPluginManager, IInjectable {
                         continue;
                     }
                     if (plugin.state === PluginState.Mounted || isLazyLoad) {
+                        const mtime = pluginFileItem.mtime
+                            ? new Date(pluginFileItem.mtime).getTime()
+                            : 0;
+                        // 同名插件只保留一个 (如自动下载并发写入产生的重复文件)
+                        const _dupNameIndex = allPlugins.findIndex(
+                            p => p.name === plugin.name,
+                        );
+                        if (_dupNameIndex !== -1) {
+                            const existing = allPlugins[_dupNameIndex];
+                            if (
+                                isPluginNewer(
+                                    plugin,
+                                    existing,
+                                    mtime,
+                                    pluginMtimes.get(existing) ?? 0,
+                                )
+                            ) {
+                                allPlugins[_dupNameIndex] = plugin;
+                                pluginMtimes.set(plugin, mtime);
+                            }
+                            continue;
+                        }
                         allPlugins.push(plugin);
+                        pluginMtimes.set(plugin, mtime);
                     }
                 }
             }
@@ -193,7 +264,15 @@ class PluginManager implements IPluginManager, IInjectable {
             funcCode = await readFile(pluginPath, "utf8");
         }
 
-        if (funcCode) {
+        if (!funcCode) {
+            return {
+                success: false,
+                message: "插件无法识别",
+            };
+        }
+
+        // 插件列表的读写必须串行, 否则并发安装会相互覆盖或产生重复插件
+        return this.runInstallTask(async () => {
             const plugin = new Plugin(funcCode, pluginPath);
             let allPlugins = [...this.getPlugins()];
 
@@ -210,16 +289,14 @@ class PluginManager implements IPluginManager, IInjectable {
                 };
             }
             const oldVersionPlugin = allPlugins.find(
-                p => p.name === plugin.name,
+                p => p.name.trim() === plugin.name.trim(),
             );
             if (oldVersionPlugin && !config?.notCheckVersion) {
-                if (
-                    compare(
-                        oldVersionPlugin.instance.version ?? "",
-                        plugin.instance.version ?? "",
-                        ">",
-                    )
-                ) {
+                const cmp = comparePluginVersion(
+                    oldVersionPlugin.instance.version,
+                    plugin.instance.version,
+                );
+                if (cmp !== null && cmp > 0) {
                     return {
                         success: false,
                         message: "已安装更新版本的插件",
@@ -255,11 +332,7 @@ class PluginManager implements IPluginManager, IInjectable {
                 success: false,
                 message: "插件无法解析",
             };
-        }
-        return {
-            success: false,
-            message: "插件无法识别",
-        };
+        });
     }
 
     /**
@@ -283,7 +356,16 @@ class PluginManager implements IPluginManager, IInjectable {
                     },
                 })
             ).data;
-            if (funcCode) {
+            if (!funcCode) {
+                return {
+                    success: false,
+                    message: "插件无法识别",
+                    pluginUrl: url,
+                };
+            }
+
+            // 下载可以并行, 但插件列表的读写必须串行
+            return await this.runInstallTask(async () => {
                 const plugin = new Plugin(funcCode, "");
                 let allPlugins = [...this.getPlugins()];
                 const pluginIndex = allPlugins.findIndex(
@@ -300,16 +382,14 @@ class PluginManager implements IPluginManager, IInjectable {
                     };
                 }
                 const oldVersionPlugin = allPlugins.find(
-                    p => p.name === plugin.name,
+                    p => p.name.trim() === plugin.name.trim(),
                 );
                 if (oldVersionPlugin && !config?.notCheckVersion) {
-                    if (
-                        compare(
-                            oldVersionPlugin.instance.version ?? "",
-                            plugin.instance.version ?? "",
-                            ">",
-                        )
-                    ) {
+                    const cmp = comparePluginVersion(
+                        oldVersionPlugin.instance.version,
+                        plugin.instance.version,
+                    );
+                    if (cmp !== null && cmp > 0) {
                         return {
                             success: false,
                             message: "已安装更新版本的插件",
@@ -347,13 +427,7 @@ class PluginManager implements IPluginManager, IInjectable {
                     message: "插件无法解析",
                     pluginUrl: url,
                 };
-            } else {
-                return {
-                    success: false,
-                    message: "插件无法识别",
-                    pluginUrl: url,
-                };
-            }
+            });
         } catch (e: any) {
             devLog("error", "URL安装插件失败", e, e?.message);
             errorLog("URL安装插件失败", e);
@@ -502,16 +576,28 @@ class PluginManager implements IPluginManager, IInjectable {
      * @returns 可搜索的插件实例数组
      */
     getSearchablePlugins(supportedSearchType?: ICommon.SupportMediaType) {
-        return this.getPlugins().filter(
-            it =>
-                pluginMeta.isPluginEnabled(it.name) &&
-                it.supportedMethods.has("search") &&
-                (supportedSearchType && it.instance.supportedSearchType
-                    ? it.instance.supportedSearchType.includes(
-                        supportedSearchType,
-                    )
-                    : true),
-        );
+        // 同名插件只返回一个, 避免歌词/搜索等界面出现重复的插件 Tab
+        const seenNames = new Set<string>();
+        return this.getPlugins().filter(it => {
+            if (
+                !pluginMeta.isPluginEnabled(it.name) ||
+                !it.supportedMethods.has("search")
+            ) {
+                return false;
+            }
+            if (
+                supportedSearchType &&
+                it.instance.supportedSearchType &&
+                !it.instance.supportedSearchType.includes(supportedSearchType)
+            ) {
+                return false;
+            }
+            if (seenNames.has(it.name)) {
+                return false;
+            }
+            seenNames.add(it.name);
+            return true;
+        });
     }
 
     /**
@@ -521,12 +607,16 @@ class PluginManager implements IPluginManager, IInjectable {
      */
     getSortedSearchablePlugins(supportedSearchType?: ICommon.SupportMediaType) {
         const order = pluginMeta.getPluginOrder();
-        return [...this.getSearchablePlugins(supportedSearchType)].sort(
+        const sorted = [...this.getSearchablePlugins(supportedSearchType)].sort(
             (a, b) =>
                 (order[a.name] ?? Infinity) - (order[b.name] ?? Infinity) < 0
                     ? -1
                     : 1,
         );
+        // 歌词搜索时「歌词网」「one-酷狗」优先展示
+        return supportedSearchType === "lyric"
+            ? sortLyricPlugins(sorted)
+            : sorted;
     }
 
     /**
