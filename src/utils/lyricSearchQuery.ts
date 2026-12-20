@@ -24,6 +24,32 @@ const LEADING_INDEX_WITH_SEP = /^\s*\d{1,3}(?:\.\d{1,3})?\s*[.\-–—、·．)�
 /** 前导纯数字序号 + 空格 (仅在标题含横杠结构时剥离) */
 const LEADING_INDEX_LOOSE = /^\s*\d{1,3}(?:\.\d{1,3})?\s+/;
 
+/**
+ * 标题拆词分隔符: 空白 + 常见中英文标点
+ * 分号 ;； 小括号 ()（） 方括号 []【】 大括号 {} 书名号 《》<>
+ * 句号 / 点 。．. 冒号 :： 逗号 ,， 顿号 、 问号 / 叹号 ?？!！
+ * 斜杠 / 反斜杠 \ 竖线 | 连字符 -–— 下划线 _ 波浪号 ~～ 引号 '""''
+ * 星号 * 井号 # 省略号 … 加号 +
+ */
+const TITLE_WORD_SEPARATORS =
+    /[\s;；()（）[\]【】{}〈〉《》<>,，.．。:：、!！?？/\\|_－\-–—~～'"“”‘’*#…+]+/;
+
+/**
+ * 把歌曲标题按空白与常见标点拆成可点击的候选词 (如分号、小括号、英文括号、
+ * 句号 / 点、冒号等), 去重后保持原标题中的出现顺序。
+ */
+export function splitTitleWords(rawTitle: string): string[] {
+    const title = (rawTitle ?? "").trim();
+    if (!title) {
+        return [];
+    }
+    const words = title
+        .split(TITLE_WORD_SEPARATORS)
+        .map(_ => _.trim())
+        .filter(Boolean);
+    return Array.from(new Set(words));
+}
+
 export interface LyricSearchVariants {
     /** 搜索词候选 (按优先级排列, 已去重) */
     queries: string[];

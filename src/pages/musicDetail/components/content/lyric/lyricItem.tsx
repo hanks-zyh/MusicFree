@@ -1,5 +1,5 @@
 import React, { memo, useEffect } from "react";
-import { StyleSheet, Text, View } from "react-native";
+import { StyleSheet, Text } from "react-native";
 import Animated, {
     useAnimatedStyle,
     useSharedValue,
@@ -37,11 +37,6 @@ function _LyricItemComponent(props: ILyricItemComponentProps) {
     // 渐进模糊：当前行清晰，距离越远模糊越明显，最远行达到 20
     const d = highlight ? 0 : distance ?? 1;
     const blurRadius = highlight ? 0 : Math.min(1 + Math.pow(d - 1, 1.5) * 1.5, 20);
-    const alpha = highlight
-        ? 1
-        : light
-            ? 0.9
-            : Math.max(0.3, 0.75 - d * 0.08);
     const color = light
         ? "#ea419e"
         : highlight

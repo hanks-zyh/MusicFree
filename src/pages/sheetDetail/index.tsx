@@ -6,36 +6,15 @@ import StatusBar from "@/components/base/statusBar";
 import globalStyle from "@/constants/globalStyle";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { StyleSheet } from "react-native";
-import rpx from "@/utils/rpx";
-import { useParams } from "@/core/router";
-import { useSheetItem } from "@/core/musicSheet";
-import Animated, { useAnimatedStyle, useSharedValue } from "react-native-reanimated";
-import LinearGradient from "react-native-linear-gradient";
-import { PixelRatio } from "react-native";
-import { useSafeAreaInsets } from "react-native-safe-area-context";
-import useDarkDominantColor from "@/hooks/useDarkDominantColor";
+import { useSharedValue } from "react-native-reanimated";
 
 export default function SheetDetail() {
-    const { id = "favorite" } = useParams<"local-sheet-detail">();
-    const sheet = useSheetItem(id);
-    const cover = sheet?.coverImg;
     const scrollY = useSharedValue(0);
-    // 100dp 对应的像素值 (JS 线程预算, worklet 内不可调用 PixelRatio)
-    const scrollThreshold = 100 * PixelRatio.get();
-    const safeAreaInsets = useSafeAreaInsets();
-    // 顶部黑色渐变遮罩: 未滚动完全透明, 滚动 100dp 后完全不透明
-    const scrimStyle = useAnimatedStyle(() => ({
-        opacity: Math.min(1, scrollY.value / scrollThreshold),
-    }));
-    const scrimHeight = safeAreaInsets.top + rpx(160);
-    const bgColor = useDarkDominantColor(cover);
 
     return (
         <SafeAreaView
             edges={["bottom"]}
-            style={[globalStyle.fwflex1, styles.pageBg, 
-            // { backgroundColor: bgColor }
-            ]}>
+            style={[globalStyle.fwflex1, styles.pageBg]}>
             <StatusBar backgroundColor={"transparent"} />
             <NavBar />
             <SheetMusicList scrollYShared={scrollY} />

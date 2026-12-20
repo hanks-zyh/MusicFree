@@ -1,9 +1,9 @@
 import React, { memo, useEffect, useState } from "react";
 import { Keyboard, StyleSheet, View } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import rpx from "@/utils/rpx";
 import { CircularProgressBase } from "react-native-circular-progress-indicator";
 
-import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { showPanel } from "@/components/panels/usePanel";
 import useColors from "@/hooks/useColors";
 import IconButton from "../base/iconButton";
@@ -56,13 +56,11 @@ function CircularPlayBtn() {
 
 function MusicBar() {
     const musicItem = useCurrentMusic();
-    const musicState = useMusicState();
 
     const [showKeyboard, setKeyboardStatus] = useState(false);
 
     const colors = useColors();
     const safeAreaInsets = useSafeAreaInsets();
-    const safeAreaBottom = safeAreaInsets.bottom;
 
     useEffect(() => {
         const showSubscription = Keyboard.addListener("keyboardDidShow", () => {

@@ -187,6 +187,7 @@ export interface ILanguageData {
     "pluginSetting.pluginItem.versionHint": string; // 版本提示
     "pluginSetting.pluginItem.author": string; // 作者
     "pluginSetting.menu.subscriptionSetting": string; // 订阅设置
+    "pluginSetting.menu.autoDownloadPlugins": string; // 自动下载插件
     "pluginSetting.menu.sort": string; // 排序
     "pluginSetting.menu.uninstallAll": string; // 卸载所有
     "pluginSetting.menu.uninstallAllContent": string; // 确定卸载所有插件吗？
@@ -501,7 +502,25 @@ export interface ILanguageData {
     "panel.musicItemOptions.share": string; // 分享歌曲
     "panel.musicItemOptions.clearPluginCache": string; // 清除插件缓存
     "panel.musicItemOptions.cacheCleared": string; // 缓存已清除
+    "panel.musicItemOptions.dlna": string; // DLNA 投屏
     "panel.musicItemOptions.deleteFailed": string; // 删除失败
+
+    // 面板相关 - DLNA 投屏
+    "panel.dlna.title": string; // DLNA 投屏
+    "panel.dlna.searching": string; // 正在搜索设备
+    "panel.dlna.noDevices": string; // 未发现可用设备
+    "panel.dlna.retry": string; // 重新搜索
+    "panel.dlna.connected": string; // 已连接到
+    "panel.dlna.disconnect": string; // 断开连接
+    "panel.dlna.stopCasting": string; // 停止投屏
+    "panel.dlna.unsupported": string; // 当前平台暂不支持
+    "panel.dlna.connectSuccess": string; // 连接成功
+    "panel.dlna.connectFail": string; // 连接失败
+    "panel.dlna.noMusic": string; // 请先播放歌曲
+    "panel.dlna.noSource": string; // 无可播放音源
+    "panel.dlna.repush": string; // 重试推送
+    "panel.dlna.playing": string; // 正在播放
+    "panel.dlna.stopped": string; // 已停止
 
     // 面板相关 - 音质设置
     "panel.musicQuality.title": string; // 设置音质

@@ -190,4 +190,27 @@ export interface ITrackPlayer extends IInjectable, EventEmitter<{
      * @param position 目标位置（秒）
      */
     seekTo(position: number): Promise<void>;
+
+    /**
+     * 注册外部播放器（如 DLNA 投屏）的播控代理
+     */
+    setExternalPlaybackHandler(handler: IExternalPlaybackHandler | null): void;
+
+    /**
+     * 解析当前歌曲的可播放音源
+     */
+    getCurrentSource(): Promise<IPlugin.IMediaSourceResult | null>;
+}
+
+export interface IExternalPlaybackHandler {
+    isActive(): boolean;
+    play(
+        musicItem: IMusic.IMusicItem,
+        source: IPlugin.IMediaSourceResult,
+        position?: number,
+    ): Promise<void>;
+    pause(): Promise<void>;
+    resume(): Promise<void>;
+    seek(position: number): Promise<void>;
+    stop(): Promise<void>;
 }

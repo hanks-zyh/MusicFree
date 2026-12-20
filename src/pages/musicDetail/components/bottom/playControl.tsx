@@ -4,10 +4,16 @@ import { StyleSheet, View } from "react-native";
 
 import Icon from "@/components/base/icon.tsx";
 import TrackPlayer, { useMusicState } from "@/core/trackPlayer";
+import { useDlnaCasting, useDlnaPlaybackStatus } from "@/core/dlna";
 import { musicIsPaused } from "@/utils/trackUtils";
 
 export default function () {
     const musicState = useMusicState();
+    const isCasting = useDlnaCasting();
+    const dlnaStatus = useDlnaPlaybackStatus();
+    const paused = isCasting
+        ? !(dlnaStatus?.isPlaying ?? false)
+        : musicIsPaused(musicState);
 
     return (
         <View style={style.wrapper}>
@@ -21,10 +27,10 @@ export default function () {
             />
             <Icon
                 color="white"
-                name={musicIsPaused(musicState) ? "play" : "pause"}
+                name={paused ? "play" : "pause"}
                 size={rpx(90)}
                 onPress={() => {
-                    if (musicIsPaused(musicState)) {
+                    if (paused) {
                         TrackPlayer.play();
                     } else {
                         TrackPlayer.pause();

@@ -21,6 +21,7 @@ import PluginItem from "../components/pluginItem";
 import { IIconName } from "@/components/base/icon.tsx";
 import { IInstallPluginResult } from "@/types/core/pluginManager";
 import { useI18N } from "@/core/i18n";
+import { builtinPluginUrls } from "@/constants/commonConst";
 
 interface IOption {
     icon: IIconName;
@@ -42,6 +43,13 @@ export default function PluginList() {
             title: t("pluginSetting.menu.subscriptionSetting"),
             async onPress() {
                 navigator.navigate("/pluginsetting/subscribe");
+            },
+        },
+        {
+            icon: "arrow-down-tray",
+            title: t("pluginSetting.menu.autoDownloadPlugins"),
+            async onPress() {
+                await onAutoDownloadPluginsClick();
             },
         },
         {
@@ -213,6 +221,62 @@ export default function PluginList() {
             }
         }
         setLoading(false);
+    }
+
+    async function onAutoDownloadPluginsClick() {
+        setLoading(true);
+        const successResults: IInstallPluginResult[] = [];
+        const failResults: IInstallPluginResult[] = [];
+
+        try {
+            for (const url of builtinPluginUrls) {
+                const result = await installPluginFromUrl(url);
+                result.forEach(it => {
+                    if (it.success) {
+                        successResults.push(it);
+                    } else {
+                        failResults.push(it);
+                    }
+                });
+            }
+
+            if (!failResults.length) {
+                Toast.success(t("toast.installPluginSuccess"));
+            } else {
+                Toast.warn(
+                    successResults.length
+                        ? t("toast.partialPluginInstallFailed")
+                        : t("toast.allPluginInstallFailed"),
+                    {
+                        type: "warn",
+                        actionText: t("common.view"),
+                        onActionClick: () => {
+                            showDialog("SimpleDialog", {
+                                title: t("pluginSetting.menu.pluginInstallFailedDialogTitle"),
+                                content: t("pluginSetting.pluginInstallFailedDialogContent", {
+                                    detail: failResults
+                                        .map(it =>
+                                            [
+                                                it.pluginUrl ?? "",
+                                                t("pluginSetting.failReason", {
+                                                    reason: it.message ?? "",
+                                                }),
+                                            ].join("\n"),
+                                        )
+                                        .join("\n-----\n"),
+                                }),
+                            });
+                        },
+                    },
+                );
+            }
+        } catch (e: any) {
+            Toast.warn(t("toast.unknownError", {
+                reason: e?.message ?? e,
+            }));
+        } finally {
+            setLoading(false);
+        }
     }
 
     async function onUpdateAllClick() {

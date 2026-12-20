@@ -48,6 +48,20 @@ const repeatModeAtom = atom<MusicRepeatMode>(MusicRepeatMode.QUEUE);
 const qualityAtom = atom<IMusic.IQualityKey>("standard");
 const playListAtom = atom<IMusic.IMusicItem[]>([]);
 
+/** 投屏等外部播放器的播控代理；未注册或 inactive 时走本地播放器 */
+export interface IExternalPlaybackHandler {
+    isActive(): boolean;
+    play(
+        musicItem: IMusic.IMusicItem,
+        source: IPlugin.IMediaSourceResult,
+        position?: number,
+    ): Promise<void>;
+    pause(): Promise<void>;
+    resume(): Promise<void>;
+    seek(position: number): Promise<void>;
+    stop(): Promise<void>;
+}
+
 
 class TrackPlayer extends EventEmitter<{
     [TrackPlayerEvents.PlayEnd]: () => void;
@@ -80,8 +94,14 @@ class TrackPlayer extends EventEmitter<{
     private static fakeAudioUrl = "musicfree://fake-audio";
     private static proposedAudioUrl = "musicfree://proposed-audio";
 
+    private externalPlaybackHandler: IExternalPlaybackHandler | null = null;
+
     constructor() {
         super();
+    }
+
+    setExternalPlaybackHandler(handler: IExternalPlaybackHandler | null) {
+        this.externalPlaybackHandler = handler;
     }
 
     public get previousMusic() {
@@ -407,6 +427,17 @@ class TrackPlayer extends EventEmitter<{
             if (!musicItem) {
                 throw new Error(PlayFailReason.PLAY_LIST_IS_EMPTY);
             }
+
+            const external = this.externalPlaybackHandler;
+            // 投屏状态下，播放/恢复当前歌曲直接交给外部播放器
+            if (external?.isActive() && this.isCurrentMusic(musicItem)) {
+                if (forcePlay) {
+                    await external.seek(0);
+                }
+                await external.resume();
+                return;
+            }
+
             // 1. 移动网络禁止播放
             const localPath = getLocalPath(musicItem);
             if (
@@ -575,8 +606,12 @@ class TrackPlayer extends EventEmitter<{
             this.musicHistoryService.addMusic(musicItem);
 
             trace("获取音源成功", track);
-            // 9. 设置音源
-            await this.setTrackSource(track as Track);
+            // 9. 设置音源：投屏时把当前歌曲推到外部设备，本地播放器保持暂停
+            if (this.externalPlaybackHandler?.isActive()) {
+                await this.externalPlaybackHandler.play(musicItem, source, 0);
+            } else {
+                await this.setTrackSource(track as Track);
+            }
 
             // 10. 获取补充信息
             let info: Partial<IMusic.IMusicItem> | null = null;
@@ -626,6 +661,10 @@ class TrackPlayer extends EventEmitter<{
     }
 
     async pause(): Promise<void> {
+        if (this.externalPlaybackHandler?.isActive()) {
+            await this.externalPlaybackHandler.pause();
+            return;
+        }
         await ReactNativeTrackPlayer.pause();
     }
 
@@ -635,6 +674,9 @@ class TrackPlayer extends EventEmitter<{
 
     // 清空播放队列
     async clearPlayList(): Promise<void> {
+        if (this.externalPlaybackHandler?.isActive()) {
+            await this.externalPlaybackHandler.stop();
+        }
         this.setPlayList([]);
         this.setCurrentMusic(null);
 
@@ -686,15 +728,22 @@ class TrackPlayer extends EventEmitter<{
                 throw new Error(PlayFailReason.INVALID_SOURCE);
             }
             if (this.isCurrentMusic(musicItem)) {
-                const playingState = (
-                    await ReactNativeTrackPlayer.getPlaybackState()
-                ).state;
-                await this.setTrackSource(
-                    this.mergeTrackSource(musicItem, newSource) as unknown as Track,
-                    !musicIsPaused(playingState),
-                );
-
-                await this.seekTo(progress.position ?? 0);
+                if (this.externalPlaybackHandler?.isActive()) {
+                    await this.externalPlaybackHandler.play(
+                        musicItem,
+                        newSource,
+                        progress.position ?? 0,
+                    );
+                } else {
+                    const playingState = (
+                        await ReactNativeTrackPlayer.getPlaybackState()
+                    ).state;
+                    await this.setTrackSource(
+                        this.mergeTrackSource(musicItem, newSource) as unknown as Track,
+                        !musicIsPaused(playingState),
+                    );
+                    await this.seekTo(progress.position ?? 0);
+                }
                 this.setQuality(newQuality);
             }
             return true;
@@ -733,7 +782,51 @@ class TrackPlayer extends EventEmitter<{
 
     async seekTo(progress: number) {
         PersistStatus.set("music.progress", progress);
+        if (this.externalPlaybackHandler?.isActive()) {
+            await this.externalPlaybackHandler.seek(progress);
+            return;
+        }
         return ReactNativeTrackPlayer.seekTo(progress);
+    }
+
+    /**
+     * 解析当前歌曲可播放的音源，投屏时复用同一套取源逻辑
+     */
+    async getCurrentSource(): Promise<IPlugin.IMediaSourceResult | null> {
+        const musicItem = this.currentMusic;
+        if (!musicItem) {
+            return null;
+        }
+        const activeTrack = await ReactNativeTrackPlayer.getTrack(0).catch(
+            () => null,
+        );
+        if (
+            activeTrack?.url &&
+            activeTrack.url !== TrackPlayer.fakeAudioUrl &&
+            activeTrack.url !== TrackPlayer.proposedAudioUrl &&
+            isSameMediaItem(musicItem, activeTrack as IMusic.IMusicItem)
+        ) {
+            return {
+                url: activeTrack.url,
+                headers: activeTrack.headers as Record<string, string>,
+            };
+        }
+
+        const plugin = this.pluginManagerService.getByMedia(musicItem);
+        const source = await plugin?.methods?.getMediaSource?.(
+            musicItem,
+            this.quality,
+        );
+        if (source?.url) {
+            return source;
+        }
+        if (musicItem.source?.[this.quality]?.url) {
+            return musicItem.source[this.quality]!;
+        }
+        if (musicItem.url) {
+            return { url: musicItem.url };
+        }
+        return null;
     }
 
     getProgress = ReactNativeTrackPlayer.getProgress;

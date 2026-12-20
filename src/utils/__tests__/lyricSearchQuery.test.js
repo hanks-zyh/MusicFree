@@ -1,4 +1,7 @@
-import { buildLyricSearchVariants } from "../lyricSearchQuery";
+import {
+    buildLyricSearchVariants,
+    splitTitleWords,
+} from "../lyricSearchQuery";
 
 describe("buildLyricSearchVariants", () => {
     test("序号 + 作者 - 歌名", () => {
@@ -56,5 +59,48 @@ describe("buildLyricSearchVariants", () => {
         expect(queries).toContain("晴天");
         expect(queries).toContain("晴天 - Live");
         expect(queries).toContain("晴天 - Live 周杰伦");
+    });
+});
+
+describe("splitTitleWords", () => {
+    test("空格与序号点号拆词", () => {
+        expect(splitTitleWords("01. 伍佰 - 梦醒时分")).toEqual([
+            "01",
+            "伍佰",
+            "梦醒时分",
+        ]);
+    });
+
+    test("分号、小括号、英文括号、方括号", () => {
+        expect(splitTitleWords("晴天;周杰伦(Live)[Remix]【现场】")).toEqual([
+            "晴天",
+            "周杰伦",
+            "Live",
+            "Remix",
+            "现场",
+        ]);
+    });
+
+    test("中文句号、点、冒号、逗号、顿号", () => {
+        expect(splitTitleWords("歌名。副标题.A:B，C、D")).toEqual([
+            "歌名",
+            "副标题",
+            "A",
+            "B",
+            "C",
+            "D",
+        ]);
+    });
+
+    test("保留顺序并去重", () => {
+        expect(splitTitleWords("晴天 晴天;晴天(Live)")).toEqual([
+            "晴天",
+            "Live",
+        ]);
+    });
+
+    test("空标题返回空数组", () => {
+        expect(splitTitleWords("")).toEqual([]);
+        expect(splitTitleWords("   ")).toEqual([]);
     });
 });

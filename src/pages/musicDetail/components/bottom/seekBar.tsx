@@ -5,6 +5,7 @@ import Slider from "@react-native-community/slider";
 import timeformat from "@/utils/timeformat";
 import { fontSizeConst } from "@/constants/uiConst";
 import TrackPlayer, { useProgress } from "@/core/trackPlayer";
+import { useDlnaCasting, useDlnaPlaybackStatus } from "@/core/dlna";
 
 interface ITimeLabelProps {
     time: number;
@@ -17,7 +18,15 @@ function TimeLabel(props: ITimeLabelProps) {
 }
 
 export default function SeekBar() {
-    const progress = useProgress(1000);
+    const localProgress = useProgress(1000);
+    const isCasting = useDlnaCasting();
+    const dlnaStatus = useDlnaPlaybackStatus();
+    const progress = isCasting
+        ? {
+            position: dlnaStatus?.position ?? 0,
+            duration: dlnaStatus?.duration ?? 0,
+        }
+        : localProgress;
     const [tmpProgress, setTmpProgress] = useState<number | null>(null);
     const slidingRef = useRef(false);
 

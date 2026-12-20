@@ -1,9 +1,7 @@
 import AppBar from "@/components/base/appBar";
-import Icon from "@/components/base/icon.tsx";
 import IconButton from "@/components/base/iconButton";
 import Input from "@/components/base/input";
 import Button from "@/components/base/textButton.tsx";
-import { iconSizeConst } from "@/constants/uiConst";
 import { useI18N } from "@/core/i18n";
 import useColors from "@/hooks/useColors";
 import rpx from "@/utils/rpx";

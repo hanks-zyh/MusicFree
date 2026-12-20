@@ -1,12 +1,12 @@
 import React from "react";
-import { StyleSheet, View } from "react-native";
+import { Pressable, StyleSheet, useWindowDimensions, View } from "react-native";
 import rpx, { vh } from "@/utils/rpx";
-import ListItem from "@/components/base/listItem";
+import Icon from "@/components/base/icon.tsx";
+import useColors from "@/hooks/useColors";
 import ThemeText from "@/components/base/themeText";
 import { ImgAsset } from "@/constants/assetsConst";
 import Clipboard from "@react-native-clipboard/clipboard";
 
-import { getMediaUniqueKey } from "@/utils/mediaUtils";
 import FastImage from "@/components/base/fastImage";
 import Toast from "@/utils/toast";
 import LocalMusicSheet from "@/core/localMusicSheet";
@@ -25,7 +25,7 @@ import Config from "@/core/appConfig";
 import TrackPlayer from "@/core/trackPlayer";
 import mediaCache from "@/core/mediaCache";
 import { IIconName } from "@/components/base/icon.tsx";
-import MusicSheet, { useFavorite } from "@/core/musicSheet";
+import MusicSheet from "@/core/musicSheet";
 import downloader from "@/core/downloader";
 import { getMediaExtraProperty } from "@/utils/mediaExtra";
 import lyricManager, { useLyricState } from "@/core/lyricManager";
@@ -48,8 +48,6 @@ interface IMusicItemOptionsProps {
     from?: string;
 }
 
-const ITEM_HEIGHT = rpx(96);
-
 interface IOption {
     icon: IIconName;
     title: string;
@@ -62,10 +60,13 @@ export default function MusicItemOptions(props: IMusicItemOptionsProps) {
     const { t } = useI18N();
 
     const safeAreaInsets = useSafeAreaInsets();
+    const { width } = useWindowDimensions();
+    const colors = useColors();
+    // 卡片宽度保持在 160~220rpx 之间，按屏幕宽度自适应列数
+    const columns = width >= 720 ? 4 : width >= 480 ? 3 : 2;
 
     const downloaded = LocalMusicSheet.isLocalMusic(musicItem);
     const associatedLrc = getMediaExtraProperty(musicItem, "associatedLrc");
-    const isFavorite = useFavorite(musicItem);
     const rate = PersistStatus.useValue("music.rate", 100);
     const { hasTranslation } = useLyricState();
     const showTranslation = PersistStatus.useValue(
@@ -74,70 +75,19 @@ export default function MusicItemOptions(props: IMusicItemOptionsProps) {
     );
     const isFromMusicDetail = from === ROUTE_PATH.MUSIC_DETAIL;
 
+    const copyText = (value?: string | string[]) => {
+        if (!value) {
+            return;
+        }
+        try {
+            Clipboard.setString(Array.isArray(value) ? value.join(", ") : value);
+            Toast.success(t("toast.copiedToClipboard"));
+        } catch {
+            Toast.warn(t("toast.copiedToClipboardFailed"));
+        }
+    };
+
     const options: IOption[] = [
-        {
-            icon: isFavorite ? "heart" : "heart-outline",
-            title: isFavorite
-                ? t("panel.musicItemOptions.unfavorite")
-                : t("panel.musicItemOptions.favorite"),
-            show: isFromMusicDetail,
-            onPress: () => {
-                if (!musicItem) {
-                    return;
-                }
-                if (isFavorite) {
-                    MusicSheet.removeMusic(
-                        MusicSheet.defaultSheet.id,
-                        musicItem,
-                    );
-                } else {
-                    MusicSheet.addMusic(MusicSheet.defaultSheet.id, musicItem);
-                }
-            },
-        },
-        {
-            icon: "identification",
-            title: `ID: ${getMediaUniqueKey(musicItem)}`,
-            onPress: () => {
-                mediaCache.setMediaCache(musicItem);
-                Clipboard.setString(
-                    JSON.stringify(
-                        {
-                            platform: musicItem.platform,
-                            id: musicItem.id,
-                        },
-                        null,
-                        "",
-                    ),
-                );
-                Toast.success(t("toast.copiedToClipboard"));
-            },
-        },
-        {
-            icon: "user",
-            title: t("panel.musicItemOptions.author", { artist: musicItem.artist }),
-            onPress: () => {
-                try {
-                    Clipboard.setString(musicItem.artist.toString());
-                    Toast.success(t("toast.copiedToClipboard"));
-                } catch {
-                    Toast.warn(t("toast.copiedToClipboardFailed"));
-                }
-            },
-        },
-        {
-            icon: "album-outline",
-            show: !!musicItem.album,
-            title: t("panel.musicItemOptions.album", { album: musicItem.album }),
-            onPress: () => {
-                try {
-                    Clipboard.setString(musicItem.album.toString());
-                    Toast.success(t("toast.copiedToClipboard"));
-                } catch {
-                    Toast.warn(t("toast.copiedToClipboardFailed"));
-                }
-            },
-        },
         {
             icon: "motion-play",
             title: t("musicListEditor.addToNextPlay"),
@@ -192,6 +142,14 @@ export default function MusicItemOptions(props: IMusicItemOptionsProps) {
                         }
                     },
                 });
+            },
+        },
+        {
+            icon: "cast",
+            title: t("panel.musicItemOptions.dlna"),
+            show: isFromMusicDetail,
+            onPress: () => {
+                showPanel("DlnaDevices", { musicItem });
             },
         },
         {
@@ -485,6 +443,8 @@ export default function MusicItemOptions(props: IMusicItemOptionsProps) {
         },
     ];
 
+    const visibleOptions = options.filter(item => item.show !== false);
+
     return (
         <PanelBase
             height={vh(70)}
@@ -497,50 +457,97 @@ export default function MusicItemOptions(props: IMusicItemOptionsProps) {
                             placeholderSource={ImgAsset.albumDefault}
                         />
                         <View style={style.content}>
-                            <ThemeText numberOfLines={2} style={style.title}>
-                                {musicItem?.title}
-                            </ThemeText>
-                            <ThemeText
-                                fontColor="textSecondary"
-                                numberOfLines={2}
-                                fontSize="description">
-                                {musicItem?.artist}{" "}
-                                {musicItem?.album ? `- ${musicItem.album}` : ""}
-                            </ThemeText>
+                            <Pressable
+                                onPress={() => copyText(musicItem?.title)}>
+                                <ThemeText
+                                    numberOfLines={2}
+                                    style={style.title}>
+                                    {musicItem?.title}
+                                </ThemeText>
+                            </Pressable>
+                            <View style={style.meta}>
+                                {musicItem?.artist ? (
+                                    <Pressable
+                                        onPress={() =>
+                                            copyText(musicItem.artist)
+                                        }>
+                                        <ThemeText
+                                            fontColor="textSecondary"
+                                            numberOfLines={1}
+                                            fontSize="description">
+                                            {Array.isArray(musicItem.artist)
+                                                ? musicItem.artist.join(", ")
+                                                : musicItem.artist}
+                                        </ThemeText>
+                                    </Pressable>
+                                ) : null}
+                                {musicItem?.artist && musicItem?.album ? (
+                                    <ThemeText
+                                        fontColor="textSecondary"
+                                        fontSize="description">
+                                        {" - "}
+                                    </ThemeText>
+                                ) : null}
+                                {musicItem?.album ? (
+                                    <Pressable
+                                        onPress={() =>
+                                            copyText(String(musicItem.album))
+                                        }>
+                                        <ThemeText
+                                            fontColor="textSecondary"
+                                            numberOfLines={1}
+                                            fontSize="description">
+                                            {String(musicItem.album)}
+                                        </ThemeText>
+                                    </Pressable>
+                                ) : null}
+                            </View>
                         </View>
                     </View>
                     <Divider />
                     <View style={style.wrapper}>
                         <FlatList
-                            data={options}
-                            getItemLayout={(_, index) => ({
-                                length: ITEM_HEIGHT,
-                                offset: ITEM_HEIGHT * index,
-                                index,
-                            })}
-                            ListFooterComponent={<View style={style.footer} />}
+                            data={visibleOptions}
+                            numColumns={columns}
+                            columnWrapperStyle={style.columnWrapper}
                             style={[
                                 style.listWrapper,
                                 {
                                     marginBottom: safeAreaInsets.bottom,
                                 },
                             ]}
-                            keyExtractor={_ => _.title}
-                            renderItem={({ item }) =>
-                                item.show !== false ? (
-                                    <ListItem
-                                        withHorizontalPadding
-                                        heightType="small"
-                                        onPress={item.onPress}>
-                                        <ListItem.ListItemIcon
-                                            width={rpx(48)}
-                                            icon={item.icon}
-                                            iconSize={iconSizeConst.light}
+                            contentContainerStyle={style.gridContent}
+                            keyExtractor={item => item.title}
+                            renderItem={({ item }) => (
+                                <Pressable
+                                    style={({ pressed }) => [
+                                        style.card,
+                                        { backgroundColor: colors.musicBar },
+                                        pressed && style.cardPressed,
+                                    ]}
+                                    onPress={item.onPress}>
+                                    <View
+                                        style={[
+                                            style.cardIcon,
+                                            {
+                                                backgroundColor:
+                                                    colors.placeholder,
+                                            },
+                                        ]}>
+                                        <Icon
+                                            name={item.icon}
+                                            size={iconSizeConst.light}
+                                            color={colors.text}
                                         />
-                                        <ListItem.Content title={item.title} />
-                                    </ListItem>
-                                ) : null
-                            }
+                                    </View>
+                                    <ThemeText
+                                        fontSize="description"
+                                        style={style.cardTitle}
+                                        numberOfLines={2}>
+                                        {item.title}
+                                    </ThemeText>
+                                </Pressable>
+                            )}
                         />
                     </View>
                 </>
@@ -561,7 +568,40 @@ const style = StyleSheet.create({
         padding: rpx(24),
     },
     listWrapper: {
-        paddingTop: rpx(12),
+        paddingTop: rpx(24),
+    },
+    gridContent: {
+        paddingBottom: rpx(24),
+    },
+    columnWrapper: {
+        gap: rpx(16),
+        paddingHorizontal: rpx(24),
+    },
+    card: {
+        flex: 1,
+        minWidth: 0,
+        minHeight: rpx(64),
+        marginBottom: rpx(16),
+        paddingVertical: rpx(24),
+        paddingHorizontal: rpx(24),
+        borderRadius: rpx(18),
+        flexDirection: "row",
+        alignItems: "center",
+        gap: rpx(14),
+    },
+    cardPressed: {
+        opacity: 0.6,
+    },
+    cardIcon: {
+        width: rpx(56),
+        height: rpx(56),
+        borderRadius: rpx(14),
+        alignItems: "center",
+        justifyContent: "center",
+    },
+    cardTitle: {
+        flex: 1,
+        textAlign: "left",
     },
     artwork: {
         width: rpx(140),
@@ -577,8 +617,9 @@ const style = StyleSheet.create({
     title: {
         paddingRight: rpx(24),
     },
-    footer: {
-        width: rpx(750),
-        height: rpx(30),
+    meta: {
+        flexDirection: "row",
+        alignItems: "center",
+        flexWrap: "wrap",
     },
 });

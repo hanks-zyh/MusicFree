@@ -12,6 +12,16 @@ export const musicHistorySheetId = "history-music-sheet";
 export const localPluginPlatform = "本地";
 export const localPluginHash = "local-plugin-hash";
 
+/** 内置插件源，用于「自动下载插件」 */
+export const builtinPluginUrls = [
+    "https://music.nairocy.com/plugins.json",
+    "https://musicfreepluginshub.2020818.xyz/plugins.json",
+    "https://cdn.jsdelivr.net/gh/qwerwhr/musicfree-plugins@main/plugins.json",
+    "https://hebijunge.github.io/musicfree-plugins/sub/padao/radio.json",
+    "https://fastly.jsdelivr.net/gh/Huibq/keep-alive@HEAD/Music_Free/allPlugins.json",
+    "https://fastly.jsdelivr.net/gh/Huibq/keep-alive/Music_Free/myPlugins.json",
+];
+
 export const internalFakeSoundKey = "fake-key";
 
 const emptyFunction = () => {};

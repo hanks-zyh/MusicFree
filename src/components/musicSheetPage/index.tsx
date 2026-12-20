@@ -10,7 +10,6 @@ import rpx from "@/utils/rpx";
 import Animated, { useAnimatedStyle, useSharedValue } from "react-native-reanimated";
 import LinearGradient from "react-native-linear-gradient";
 import { RequestStateCode } from "@/constants/commonConst";
-import useDarkDominantColor from "@/hooks/useDarkDominantColor";
 
 interface IMusicSheetPageProps {
     navTitle: string;
@@ -28,8 +27,6 @@ export default function MusicSheetPage(props: IMusicSheetPageProps) {
     const { navTitle, sheetInfo, musicList, canStar, onLoadMore, onRetry, state } =
         props;
 
-    const cover = sheetInfo?.artwork ?? sheetInfo?.coverImg;
-    const bgColor = useDarkDominantColor(cover);
     const scrollY = useSharedValue(0);
     // 100dp 对应的像素值 (JS 线程预算, worklet 内不可调用 PixelRatio)
     const scrollThreshold = 100 * PixelRatio.get();

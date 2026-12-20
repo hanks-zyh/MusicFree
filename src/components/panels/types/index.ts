@@ -18,6 +18,7 @@ import TimingClose from "./timingClose";
 import ImageViewer from "./imageViewer";
 import MusicComment from "./musicComment";
 import EditMusicSheetInfo from "./editMusicSheetInfo";
+import DlnaDevices from "./dlnaDevices";
 
 export default {
     /** 加入歌单 */
@@ -59,4 +60,6 @@ export default {
     /** 音乐评论 */
     MusicComment,
     EditMusicSheetInfo,
+    /** DLNA 设备列表 */
+    DlnaDevices,
 };
