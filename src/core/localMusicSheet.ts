@@ -22,13 +22,16 @@ const localSheetStateMapper = new StateMapper(() => localSheet);
 export async function setup() {
     const sheet = await getStorage(StorageKeys.LocalMusicSheet);
     if (sheet) {
-        let validSheet: IMusic.IMusicItem[] = [];
-        for (let musicItem of sheet) {
-            const localPath = getLocalPath(musicItem);
-            if (localPath && (await exists(localPath))) {
-                validSheet.push(musicItem);
-            }
-        }
+        // 并行校验本地文件是否存在，避免逐个串行 stat 拖慢启动
+        const validFlags = await Promise.all(
+            sheet.map(async (musicItem: IMusic.IMusicItem) => {
+                const localPath = getLocalPath(musicItem);
+                return !!(localPath && (await exists(localPath)));
+            }),
+        );
+        const validSheet: IMusic.IMusicItem[] = sheet.filter(
+            (_: IMusic.IMusicItem, index: number) => validFlags[index],
+        );
         if (validSheet.length !== sheet.length) {
             await setStorage(StorageKeys.LocalMusicSheet, validSheet);
         }

@@ -30,6 +30,11 @@ export interface IPluginManager {
     setup(): Promise<void>;
 
     /**
+     * 懒加载插件挂载完成后刷新插件缓存
+     */
+    onPluginMounted(plugin: Plugin): void;
+
+    /**
      * 从本地文件安装插件
      * @param pluginPath - 插件文件路径
      * @param config - 安装配置选项

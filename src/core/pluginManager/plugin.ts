@@ -22,7 +22,7 @@ import { produce } from "immer";
 import { nanoid } from "nanoid";
 import objectPath from "object-path";
 import qs from "qs";
-import { default as DeviceInfo, default as deviceInfoModule } from "react-native-device-info";
+import deviceInfoModule from "react-native-device-info";
 import RNFS, { exists, readFile, stat, writeFile } from "react-native-fs";
 import { URL } from "react-native-url-polyfill";
 import * as webdav from "webdav";
@@ -146,6 +146,10 @@ export interface ILazyProps {
     supportedMethods?: string[];
     loadFuncCode?: () => Promise<string>;
     instance?: IPlugin.IPluginDefine;
+    /** 插件文件修改时间 */
+    mtime?: number;
+    /** 插件文件大小 */
+    size?: number;
 }
 
 class PluginMethodsWrapper implements IPlugin.IPluginInstanceMethods {
@@ -852,6 +856,12 @@ export class Plugin {
     public methods!: IPlugin.IPluginInstanceMethods;
 
     public supportedMethods: Set<keyof IPlugin.IPluginInstanceMethods> = new Set();
+    /** 缓存是否需要刷新（新挂载或从源码解析的插件为 true，命中缓存懒加载的插件为 false） */
+    public cacheDirty = false;
+    /** 插件文件修改时间，用于校验缓存是否过期 */
+    public fileMtime?: number;
+    /** 插件文件大小，用于校验缓存是否过期 */
+    public fileSize?: number;
 
     private lazyProps: ILazyProps | null = null;
 
@@ -895,6 +905,7 @@ export class Plugin {
             try {
                 const funcCode = await loadFuncCode();
                 this.mountPlugin(funcCode, this.lazyProps.path);
+                Plugin.pluginManager?.onPluginMounted?.(this);
             } catch {
                 this.state = PluginState.Error;
                 this.errorReason = this.errorReason ?? PluginErrorReason.CannotParse;
@@ -906,6 +917,7 @@ export class Plugin {
         funcCode: string | (() => IPlugin.IPluginDefine),
         pluginPath: string) {
         this.state = PluginState.Loading;
+        this.cacheDirty = true;
         let _instance: IPlugin.IPluginDefine;
 
         const _module: any = { exports: {} };
@@ -1020,7 +1032,7 @@ export class Plugin {
         /** 版本号校验 */
         if (
             _instance.appVersion &&
-            !satisfies(DeviceInfo.getVersion(), _instance.appVersion)
+            !satisfies(appVersion, _instance.appVersion)
         ) {
             throw {
                 instance: _instance,

@@ -17,9 +17,9 @@ import { readAsStringAsync } from "expo-file-system";
 import { atom, getDefaultStore, useAtomValue } from "jotai";
 import { nanoid } from "nanoid";
 import { useEffect, useState } from "react";
-import { ToastAndroid } from "react-native";
+import { InteractionManager, ToastAndroid } from "react-native";
 import { copyFile, readDir, readFile, unlink, writeFile } from "react-native-fs";
-import { devLog, errorLog, trace } from "../../utils/log";
+import { devLog, errorLog } from "../../utils/log";
 import pluginMeta from "./meta";
 import { localFilePlugin, Plugin, PluginState } from "./plugin";
 import i18n from "../i18n";
@@ -27,7 +27,6 @@ import getOrCreateMMKV from "@/utils/getOrCreateMMKV";
 import { safeParse } from "@/utils/jsonUtil";
 import { IInjectable } from "@/types/infra";
 import { IAppConfig } from "@/types/core/config";
-import delay from "@/utils/delay";
 import { sortLyricPlugins } from "@/utils/lyricPluginOrder";
 
 const pluginsAtom = atom<Plugin[]>([]);
@@ -105,16 +104,11 @@ class PluginManager implements IPluginManager, IInjectable {
     private setPlugins(plugins: Plugin[]) {
         getDefaultStore().set(pluginsAtom, plugins);
 
-        // 清理缓存中已卸载的插件
-        const cachedKeys = pluginCacheStore.getAllKeys();
-        cachedKeys.forEach(key => {
-            if (!plugins.find(it => it.path === key)) {
-                pluginCacheStore.delete(key);
-            }
-        });
-
+        // 只刷新新挂载/变更的插件缓存，避免启动时逐个全量重写
         plugins.forEach(it => {
-            this.updatePluginCache(it);
+            if (it.cacheDirty) {
+                this.updatePluginCache(it);
+            }
         });
     }
 
@@ -128,9 +122,144 @@ class PluginManager implements IPluginManager, IInjectable {
                     path: plugin.path,
                     instance: plugin.instance,
                     supportedMethods: [...plugin.supportedMethods],
+                    mtime: plugin.fileMtime,
+                    size: plugin.fileSize,
                 }),
             );
+        } else if (plugin.path && plugin.cacheDirty) {
+            // 解析失败或状态异常的插件不保留旧缓存
+            pluginCacheStore.delete(plugin.path);
         }
+        plugin.cacheDirty = false;
+    }
+
+    /** 懒加载插件挂载完成后刷新缓存 */
+    onPluginMounted(plugin: Plugin) {
+        this.updatePluginCache(plugin);
+    }
+
+    /** 校验插件缓存是否仍然有效（文件未变更） */
+    private isPluginCacheValid(lazyProps: any, fileItem: any) {
+        if (
+            !lazyProps ||
+            typeof lazyProps !== "object" ||
+            !lazyProps.name ||
+            !lazyProps.path ||
+            !Array.isArray(lazyProps.supportedMethods)
+        ) {
+            return false;
+        }
+        // 旧版本缓存没有 mtime/size，直接信任，避免升级后首次启动全量重载
+        if (lazyProps.mtime === undefined || lazyProps.size === undefined) {
+            return true;
+        }
+        const mtime = fileItem.mtime ? new Date(fileItem.mtime).getTime() : 0;
+        const size = fileItem.size ?? 0;
+        return lazyProps.mtime === mtime && lazyProps.size === size;
+    }
+
+    /** 按 hash 与同名规则将插件加入列表，返回是否被保留 */
+    private addPluginWithDedupe(
+        plugin: Plugin,
+        allPlugins: Plugin[],
+        pluginMtimes: Map<Plugin, number>,
+        mtime: number,
+    ) {
+        const _pluginIndex = allPlugins.findIndex(p => p.hash === plugin.hash);
+        if (_pluginIndex !== -1) {
+            // 重复插件，直接忽略
+            return false;
+        }
+        if (
+            plugin.state !== PluginState.Mounted &&
+            plugin.state !== PluginState.Initializing
+        ) {
+            return false;
+        }
+        // 同名插件只保留一个 (如自动下载并发写入产生的重复文件)
+        const _dupNameIndex = allPlugins.findIndex(
+            p => p.name === plugin.name,
+        );
+        if (_dupNameIndex !== -1) {
+            const existing = allPlugins[_dupNameIndex];
+            if (
+                isPluginNewer(
+                    plugin,
+                    existing,
+                    mtime,
+                    pluginMtimes.get(existing) ?? 0,
+                )
+            ) {
+                allPlugins[_dupNameIndex] = plugin;
+                pluginMtimes.set(plugin, mtime);
+                return true;
+            }
+            return false;
+        }
+        allPlugins.push(plugin);
+        pluginMtimes.set(plugin, mtime);
+        return true;
+    }
+
+    /** 首帧渲染后，空闲时逐个补齐未命中缓存的插件，避免阻塞启动 */
+    private schedulePendingPluginLoad(
+        pendingFiles: Array<{ path: string; mtime: number; size: number }>,
+    ) {
+        let cursor = 0;
+        const processNext = async () => {
+            while (cursor < pendingFiles.length) {
+                const item = pendingFiles[cursor++];
+                let funcCode: string;
+                try {
+                    funcCode = await readFile(item.path, "utf8");
+                } catch {
+                    continue;
+                }
+                const plugin = new Plugin(funcCode, item.path);
+                plugin.fileMtime = item.mtime;
+                plugin.fileSize = item.size;
+
+                if (plugin.state !== PluginState.Mounted) {
+                    // 记录失败标记，下次启动不再重复解析
+                    plugin.cacheDirty = false;
+                    pluginCacheStore.set(
+                        item.path,
+                        JSON.stringify({
+                            error: true,
+                            path: item.path,
+                            mtime: item.mtime,
+                            size: item.size,
+                        }),
+                    );
+                    continue;
+                }
+
+                const allPlugins = [...this.getPlugins()];
+                const pluginMtimes = new Map<Plugin, number>();
+                allPlugins.forEach(p =>
+                    pluginMtimes.set(p, p.fileMtime ?? 0),
+                );
+                const kept = this.addPluginWithDedupe(
+                    plugin,
+                    allPlugins,
+                    pluginMtimes,
+                    item.mtime,
+                );
+                if (kept) {
+                    this.setPlugins(allPlugins);
+                } else {
+                    // 重复插件也写入缓存，下次启动可直接跳过解析
+                    this.updatePluginCache(plugin);
+                }
+                // 让出 JS 线程，避免后台解析造成连续掉帧
+                await new Promise(resolve => setTimeout(resolve, 200));
+            }
+        };
+        InteractionManager.runAfterInteractions(() => {
+            setTimeout(() => {
+                processNext().catch(emptyFunction);
+            }, 800);
+        });
     }
 
     /**
@@ -142,95 +271,86 @@ class PluginManager implements IPluginManager, IInjectable {
         try {
             await pluginMeta.migratePluginMeta();
             // 加载插件
-            const pluginsFileItems = await readDir(pathConst.pluginPath);
+            const pluginsFileItems = (await readDir(pathConst.pluginPath)).filter(
+                pluginFileItem =>
+                    pluginFileItem.isFile() &&
+                    (pluginFileItem.name?.endsWith?.(".js") ||
+                        pluginFileItem.path?.endsWith?.(".js")),
+            );
+
             const allPlugins: Array<Plugin> = [];
             /** 记录插件文件的修改时间, 版本号相同时用于判断保留哪个 */
             const pluginMtimes = new Map<Plugin, number>();
-
+            /** 未命中缓存的文件，首帧后后台解析 */
+            const pendingFiles: Array<{
+                path: string;
+                mtime: number;
+                size: number;
+            }> = [];
+            const knownPaths = new Set<string>();
 
             for (let i = 0; i < pluginsFileItems.length; ++i) {
                 const pluginFileItem = pluginsFileItems[i];
-                trace("初始化插件", pluginFileItem);
-                if (
-                    pluginFileItem.isFile() &&
-                    (pluginFileItem.name?.endsWith?.(".js") ||
-                        pluginFileItem.path?.endsWith?.(".js"))
-                ) {
-                    // 如果存在缓存信息
-                    let plugin: Plugin;
-                    let isLazyLoad = false;
-                    if (
-                        this.appConfigService.getConfig(
-                            "basic.lazyLoadPlugin",
-                        ) &&
-                        pluginCacheStore.contains(pluginFileItem.path)
-                    ) {
-                        isLazyLoad = true;
-                        const lazyProps = safeParse(pluginCacheStore.getString(pluginFileItem.path));
-                        lazyProps.loadFuncCode = async () =>
-                            await readFile(pluginFileItem.path, "utf8");
-                        plugin = new Plugin(
-                            null,
-                            pluginFileItem.path,
-                            lazyProps,
-                        );
-                    } else {
-                        const funcCode = await readFile(
-                            pluginFileItem.path,
-                            "utf8",
-                        );
-                        plugin = new Plugin(funcCode, pluginFileItem.path);
-                    }
+                knownPaths.add(pluginFileItem.path);
+                const mtime = pluginFileItem.mtime
+                    ? new Date(pluginFileItem.mtime).getTime()
+                    : 0;
+                const size = pluginFileItem.size ?? 0;
 
-                    const _pluginIndex = allPlugins.findIndex(
-                        p => p.hash === plugin.hash,
-                    );
-                    if (_pluginIndex !== -1) {
-                        // 重复插件，直接忽略
+                const cachedRaw = pluginCacheStore.getString(
+                    pluginFileItem.path,
+                );
+                const lazyProps = cachedRaw ? safeParse(cachedRaw) : null;
+                if (lazyProps && lazyProps.error) {
+                    // 之前解析失败的插件，文件未变化则跳过
+                    const sameFile =
+                        lazyProps.mtime === undefined ||
+                        lazyProps.size === undefined ||
+                        (lazyProps.mtime === mtime &&
+                            lazyProps.size === size);
+                    if (sameFile) {
                         continue;
                     }
-                    if (plugin.state === PluginState.Mounted || isLazyLoad) {
-                        const mtime = pluginFileItem.mtime
-                            ? new Date(pluginFileItem.mtime).getTime()
-                            : 0;
-                        // 同名插件只保留一个 (如自动下载并发写入产生的重复文件)
-                        const _dupNameIndex = allPlugins.findIndex(
-                            p => p.name === plugin.name,
-                        );
-                        if (_dupNameIndex !== -1) {
-                            const existing = allPlugins[_dupNameIndex];
-                            if (
-                                isPluginNewer(
-                                    plugin,
-                                    existing,
-                                    mtime,
-                                    pluginMtimes.get(existing) ?? 0,
-                                )
-                            ) {
-                                allPlugins[_dupNameIndex] = plugin;
-                                pluginMtimes.set(plugin, mtime);
-                            }
-                            continue;
-                        }
-                        allPlugins.push(plugin);
-                        pluginMtimes.set(plugin, mtime);
-                    }
                 }
+                if (!this.isPluginCacheValid(lazyProps, pluginFileItem)) {
+                    pendingFiles.push({
+                        path: pluginFileItem.path,
+                        mtime,
+                        size,
+                    });
+                    continue;
+                }
+                // 命中缓存：仅构造轻量插件壳，真正使用时再读取并解析插件代码
+                lazyProps.loadFuncCode = async () =>
+                    await readFile(pluginFileItem.path, "utf8");
+                const plugin = new Plugin(
+                    null,
+                    pluginFileItem.path,
+                    lazyProps,
+                );
+                plugin.fileMtime = lazyProps.mtime ?? mtime;
+                plugin.fileSize = lazyProps.size ?? size;
+                this.addPluginWithDedupe(
+                    plugin,
+                    allPlugins,
+                    pluginMtimes,
+                    mtime,
+                );
             }
 
-            this.setPlugins(allPlugins);
-            // 异步初始化插件
-
-            delay(10_000, true).then(async () => {
-                for (let i = 0; i < allPlugins.length; ++i) {
-                    const plugin = allPlugins[i];
-
-                    if (plugin.state === PluginState.Initializing) {
-                        await plugin.ensureMounted();
-                        this.updatePluginCache(plugin);
-                    }
+            // 清理磁盘上已不存在的插件缓存
+            const cachedKeys = pluginCacheStore.getAllKeys();
+            cachedKeys.forEach(key => {
+                if (!knownPaths.has(key)) {
+                    pluginCacheStore.delete(key);
                 }
             });
+
+            this.setPlugins(allPlugins);
+
+            if (pendingFiles.length) {
+                this.schedulePendingPluginLoad(pendingFiles);
+            }
         } catch (e: any) {
             ToastAndroid.show(
                 `插件初始化失败:${e?.message ?? e}`,
@@ -314,6 +434,7 @@ class PluginManager implements IPluginManager, IInjectable {
                     );
                     try {
                         await unlink(oldVersionPlugin.path);
+                        pluginCacheStore.delete(oldVersionPlugin.path);
                     } catch {}
                 }
                 const _pluginPath = `${pathConst.pluginPath}${fn}.js`;
@@ -412,6 +533,7 @@ class PluginManager implements IPluginManager, IInjectable {
                         );
                         try {
                             await unlink(oldVersionPlugin.path);
+                            pluginCacheStore.delete(oldVersionPlugin.path);
                         } catch {}
                     }
                     this.setPlugins(allPlugins);
@@ -459,6 +581,7 @@ class PluginManager implements IPluginManager, IInjectable {
             try {
                 const pluginName = plugins[targetIndex].name;
                 await unlink(plugins[targetIndex].path);
+                pluginCacheStore.delete(plugins[targetIndex].path);
                 plugins = plugins.filter(_ => _.hash !== hash);
                 this.setPlugins(plugins);
                 // 防止其他重名
@@ -484,6 +607,7 @@ class PluginManager implements IPluginManager, IInjectable {
             }),
         );
         this.setPlugins([]);
+        pluginCacheStore.clearAll();
 
         /** 清除空余文件，异步做就可以了 */
         readDir(pathConst.pluginPath)
